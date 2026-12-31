@@ -3,6 +3,7 @@ package com.assistanttranslatebubble.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
@@ -21,24 +22,30 @@ import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 public class MainActivity extends Activity {
     private static final int REQUEST_NOTIFICATIONS = 10;
-    private static final int BG = 0xFFF6F7F9;
-    private static final int SURFACE = 0xFFFFFFFF;
-    private static final int TEXT = 0xFF151A23;
-    private static final int MUTED = 0xFF697281;
-    private static final int LINE = 0xFFE8EBF0;
-    private static final int BLUE = 0xFF2364D2;
-    private static final int GOOD_BG = 0xFFE9F7EF;
-    private static final int GOOD_TEXT = 0xFF167247;
-    private static final int NEED_BG = 0xFFFFF2D8;
-    private static final int NEED_TEXT = 0xFF9A6400;
-    private static final int OFF_BG = 0xFFEEF0F3;
-    private static final int OFF_TEXT = 0xFF596170;
+    private static final int OPACITY_STEP_PERCENT = 5;
+
+    // Palette, resolved in onCreate for the current light/dark mode.
+    private boolean nightMode;
+    private int colorBg = 0xFFF6F7F9;
+    private int colorSurface = 0xFFFFFFFF;
+    private int colorChip = 0xFFF1F3F6;
+    private int colorText = 0xFF151A23;
+    private int colorMuted = 0xFF697281;
+    private int colorLine = 0xFFE8EBF0;
+    private int colorAccent = 0xFF2364D2;
+    private int colorGoodBg = 0xFFE9F7EF;
+    private int colorGoodText = 0xFF167247;
+    private int colorNeedBg = 0xFFFFF2D8;
+    private int colorNeedText = 0xFF9A6400;
+    private int colorOffBg = 0xFFEEF0F3;
+    private int colorOffText = 0xFF596170;
 
     private TextView overlayStatus;
     private TextView accessibilityStatus;
@@ -48,15 +55,21 @@ public class MainActivity extends Activity {
     private Button screenshotActionButton;
     private TextView modeStatus;
     private Switch modeSwitch;
-    private Button startButton;
-    private Button stopButton;
+    private Button toggleButton;
     private Button testButton;
+    private Button sizeSmallButton;
+    private Button sizeMediumButton;
+    private Button sizeLargeButton;
+    private TextView opacityStatus;
+    private boolean startAfterNotificationPrompt;
+    private boolean bubbleActive;
     private boolean bubbleStartRequested;
     private boolean bubbleStopRequested;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        resolvePalette();
         configureWindow();
         setContentView(createContentView());
     }
@@ -64,7 +77,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        BubbleService.setStateListener(this::updateStatuses);
         updateStatuses();
+    }
+
+    @Override
+    protected void onPause() {
+        BubbleService.setStateListener(null);
+        super.onPause();
     }
 
     @Override
@@ -75,13 +95,18 @@ public class MainActivity extends Activity {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         updateStatuses();
+        if (requestCode == REQUEST_NOTIFICATIONS && startAfterNotificationPrompt) {
+            // The bubble works without the notification too, so continue either way.
+            startAfterNotificationPrompt = false;
+            launchBubble();
+        }
     }
 
     private View createContentView() {
         ScrollView scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
         scrollView.setClipToPadding(false);
-        scrollView.setBackgroundColor(BG);
+        scrollView.setBackgroundColor(colorBg);
         applySystemBarInsets(scrollView);
 
         LinearLayout content = new LinearLayout(this);
@@ -97,10 +122,10 @@ public class MainActivity extends Activity {
                 ScrollView.LayoutParams.WRAP_CONTENT
         ));
 
-        TextView title = text("화면 액션 버블", 30, TEXT, true);
+        TextView title = text("화면 액션 버블", 30, colorText, true);
         content.addView(title);
 
-        TextView subtitle = text("탭하면 선택한 동작, 길게 누른 뒤 위/아래로 모드 변경", 15, MUTED, false);
+        TextView subtitle = text("탭하면 선택한 동작, 길게 누른 뒤 위/아래로 모드 변경", 15, colorMuted, false);
         subtitle.setPadding(0, PermissionUtils.dp(this, 6), 0, PermissionUtils.dp(this, 24));
         content.addView(subtitle);
 
@@ -132,8 +157,8 @@ public class MainActivity extends Activity {
         actionTextGroup.setOrientation(LinearLayout.VERTICAL);
         actionPanel.addView(actionTextGroup);
 
-        actionTextGroup.addView(text("탭 동작", 16, TEXT, true));
-        actionStatus = text("", 13, MUTED, false);
+        actionTextGroup.addView(text("탭 동작", 16, colorText, true));
+        actionStatus = text("", 13, colorMuted, false);
         actionStatus.setPadding(0, PermissionUtils.dp(this, 4), 0, 0);
         actionTextGroup.addView(actionStatus);
 
@@ -181,8 +206,8 @@ public class MainActivity extends Activity {
                 1f
         ));
 
-        modeTextGroup.addView(text("홈 버튼 방식", 16, TEXT, true));
-        modeStatus = text("", 13, MUTED, false);
+        modeTextGroup.addView(text("홈 버튼 방식", 16, colorText, true));
+        modeStatus = text("", 13, colorMuted, false);
         modeStatus.setPadding(0, PermissionUtils.dp(this, 4), 0, 0);
         modeTextGroup.addView(modeStatus);
 
@@ -190,23 +215,153 @@ public class MainActivity extends Activity {
         modeSwitch.setOnCheckedChangeListener(this::onModeChanged);
         modeRow.addView(modeSwitch);
 
-        startButton = mainButton("버블 시작", true, view -> startBubble());
-        addTopMargin(content, startButton, 24);
+        addTopMargin(content, sectionLabel("버블 모양"), 18);
+        content.addView(createAppearancePanel());
 
-        stopButton = mainButton("버블 중지", false, view -> stopBubble());
-        addTopMargin(content, stopButton, 10);
+        toggleButton = mainButton("버블 시작", true, view -> onToggleBubble());
+        addTopMargin(content, toggleButton, 24);
 
         testButton = mainButton("번역 테스트", false, view -> runActionTest());
         addTopMargin(content, testButton, 10);
 
-        TextView iconCredit = text(getString(R.string.icon_credit), 11, MUTED, false);
+        TextView tileHint = text("빠른 설정 패널에 '화면 액션 버블' 타일을 추가하면 앱을 열지 않고 켜고 끌 수 있습니다.", 12, colorMuted, false);
+        tileHint.setGravity(Gravity.CENTER);
+        addTopMargin(content, tileHint, 18);
+
+        TextView iconCredit = text(getString(R.string.icon_credit), 11, colorMuted, false);
         iconCredit.setGravity(Gravity.CENTER);
         iconCredit.setAlpha(0.72f);
-        addTopMargin(content, iconCredit, 18);
+        addTopMargin(content, iconCredit, 10);
 
         updateStatuses();
         scrollView.post(scrollView::requestApplyInsets);
         return scrollView;
+    }
+
+    private View createAppearancePanel() {
+        LinearLayout appearancePanel = panel();
+        appearancePanel.setPadding(
+                PermissionUtils.dp(this, 16),
+                PermissionUtils.dp(this, 14),
+                PermissionUtils.dp(this, 16),
+                PermissionUtils.dp(this, 14)
+        );
+
+        appearancePanel.addView(text("크기", 16, colorText, true));
+        LinearLayout sizeButtons = new LinearLayout(this);
+        sizeButtons.setOrientation(LinearLayout.HORIZONTAL);
+        sizeButtons.setPadding(0, PermissionUtils.dp(this, 10), 0, PermissionUtils.dp(this, 16));
+        appearancePanel.addView(sizeButtons);
+
+        sizeSmallButton = optionButton("작게", view -> onBubbleSizeChanged(PermissionUtils.BUBBLE_SIZE_SMALL_DP));
+        sizeMediumButton = optionButton("보통", view -> onBubbleSizeChanged(PermissionUtils.BUBBLE_SIZE_MEDIUM_DP));
+        sizeLargeButton = optionButton("크게", view -> onBubbleSizeChanged(PermissionUtils.BUBBLE_SIZE_LARGE_DP));
+        Button[] sizeOptions = {sizeSmallButton, sizeMediumButton, sizeLargeButton};
+        for (int i = 0; i < sizeOptions.length; i += 1) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    0,
+                    PermissionUtils.dp(this, 42),
+                    1f
+            );
+            if (i > 0) {
+                params.leftMargin = PermissionUtils.dp(this, 8);
+            }
+            sizeButtons.addView(sizeOptions[i], params);
+        }
+
+        appearancePanel.addView(separator());
+
+        TextView opacityTitle = text("대기 중 불투명도", 16, colorText, true);
+        opacityTitle.setPadding(0, PermissionUtils.dp(this, 14), 0, 0);
+        appearancePanel.addView(opacityTitle);
+        opacityStatus = text("", 13, colorMuted, false);
+        opacityStatus.setPadding(0, PermissionUtils.dp(this, 4), 0, PermissionUtils.dp(this, 6));
+        appearancePanel.addView(opacityStatus);
+
+        SeekBar opacitySeekBar = new SeekBar(this);
+        opacitySeekBar.setMax((PermissionUtils.MAX_IDLE_OPACITY_PERCENT
+                - PermissionUtils.MIN_IDLE_OPACITY_PERCENT) / OPACITY_STEP_PERCENT);
+        opacitySeekBar.setProgress((PermissionUtils.bubbleIdleOpacityPercent(this)
+                - PermissionUtils.MIN_IDLE_OPACITY_PERCENT) / OPACITY_STEP_PERCENT);
+        opacitySeekBar.setContentDescription("대기 중 불투명도");
+        opacitySeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser) {
+                    return;
+                }
+                PermissionUtils.setBubbleIdleOpacityPercent(
+                        MainActivity.this,
+                        PermissionUtils.MIN_IDLE_OPACITY_PERCENT + progress * OPACITY_STEP_PERCENT
+                );
+                updateAppearanceStatuses();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                BubbleService.applySettings();
+            }
+        });
+        appearancePanel.addView(opacitySeekBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        ));
+
+        View opacitySeparator = separator();
+        ((LinearLayout.LayoutParams) opacitySeparator.getLayoutParams()).topMargin =
+                PermissionUtils.dp(this, 14);
+        appearancePanel.addView(opacitySeparator);
+
+        LinearLayout snapRow = new LinearLayout(this);
+        snapRow.setGravity(Gravity.CENTER_VERTICAL);
+        snapRow.setOrientation(LinearLayout.HORIZONTAL);
+        snapRow.setPadding(0, PermissionUtils.dp(this, 14), 0, 0);
+        appearancePanel.addView(snapRow);
+
+        LinearLayout snapTextGroup = new LinearLayout(this);
+        snapTextGroup.setOrientation(LinearLayout.VERTICAL);
+        snapTextGroup.setPadding(0, 0, PermissionUtils.dp(this, 12), 0);
+        snapRow.addView(snapTextGroup, new LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+        ));
+        snapTextGroup.addView(text("가장자리에 붙이기", 16, colorText, true));
+        TextView snapDetail = text("드래그를 놓으면 가까운 화면 옆면으로 이동", 13, colorMuted, false);
+        snapDetail.setPadding(0, PermissionUtils.dp(this, 4), 0, 0);
+        snapTextGroup.addView(snapDetail);
+
+        Switch snapSwitch = new Switch(this);
+        snapSwitch.setChecked(PermissionUtils.snapToEdge(this));
+        snapSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            buttonView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            PermissionUtils.setSnapToEdge(this, isChecked);
+            BubbleService.applySettings();
+        });
+        snapRow.addView(snapSwitch);
+        return appearancePanel;
+    }
+
+    private void onBubbleSizeChanged(int sizeDp) {
+        PermissionUtils.setBubbleSizeDp(this, sizeDp);
+        BubbleService.applySettings();
+        updateAppearanceStatuses();
+    }
+
+    private void updateAppearanceStatuses() {
+        int sizeDp = PermissionUtils.bubbleSizeDp(this);
+        styleOptionButton(sizeSmallButton, sizeDp == PermissionUtils.BUBBLE_SIZE_SMALL_DP);
+        styleOptionButton(sizeMediumButton, sizeDp == PermissionUtils.BUBBLE_SIZE_MEDIUM_DP);
+        styleOptionButton(sizeLargeButton, sizeDp == PermissionUtils.BUBBLE_SIZE_LARGE_DP);
+
+        int opacity = PermissionUtils.bubbleIdleOpacityPercent(this);
+        opacityStatus.setText(opacity >= PermissionUtils.MAX_IDLE_OPACITY_PERCENT
+                ? "항상 선명하게 표시"
+                : "사용하지 않을 때 " + opacity + "%로 흐려짐");
     }
 
     private void onModeChanged(CompoundButton buttonView, boolean isChecked) {
@@ -217,6 +372,7 @@ public class MainActivity extends Activity {
 
     private void onBubbleActionChanged(String action) {
         PermissionUtils.setBubbleAction(this, action);
+        BubbleService.onBubbleActionChanged(this);
         updateStatuses();
     }
 
@@ -268,11 +424,12 @@ public class MainActivity extends Activity {
                         ? "갤럭시에서 안정적인 실행 방식"
                         : "Assistant 실행 요청 방식"));
 
-        startButton.setEnabled(overlayAllowed && !bubbleEnabled);
-        startButton.setAlpha(overlayAllowed && !bubbleEnabled ? 1f : 0.48f);
-        stopButton.setEnabled(bubbleEnabled);
-        stopButton.setAlpha(stopButton.isEnabled() ? 1f : 0.48f);
+        // One button that always does something: start, stop, or lead to the missing permission.
+        bubbleActive = bubbleEnabled;
+        toggleButton.setText(bubbleEnabled ? "버블 중지" : "버블 시작");
+        styleMainButton(toggleButton, !bubbleEnabled);
         testButton.setText(screenshotAction ? "스크린샷 테스트" : "번역 테스트");
+        updateAppearanceStatuses();
     }
 
     private void runActionTest() {
@@ -285,29 +442,43 @@ public class MainActivity extends Activity {
         AssistantTranslateController.requestTranslation(this);
     }
 
+    private void onToggleBubble() {
+        if (bubbleActive) {
+            shutdownAutomation();
+        } else {
+            startBubble();
+        }
+    }
+
     private void startBubble() {
         if (!PermissionUtils.canDrawOverlays(this)) {
+            Toast.makeText(this, "먼저 '다른 앱 위에 표시'를 허용해 주세요.", Toast.LENGTH_LONG).show();
             openOverlaySettings();
             return;
         }
-        if (!PermissionUtils.canPostNotifications(this)) {
+        if (!PermissionUtils.isAccessibilityEnabled(this)) {
+            // Both the translate tap and the screenshot depend on the accessibility service.
+            openAccessibilitySettings();
+            return;
+        }
+        if (!PermissionUtils.canPostNotifications(this)
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            startAfterNotificationPrompt = true;
             requestNotificationPermission();
             return;
         }
+        launchBubble();
+    }
 
-        Intent intent = new Intent(this, BubbleService.class);
+    private void launchBubble() {
         try {
             bubbleStartRequested = true;
             bubbleStopRequested = false;
             PermissionUtils.setAutomationActive(this, true);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent);
-            } else {
-                startService(intent);
-            }
+            BubbleService.start(this);
             updateStatuses();
-            startButton.postDelayed(this::updateStatuses, 500L);
-            startButton.postDelayed(this::updateStatuses, 1500L);
+            // Step out of the way so the bubble can be used on whatever was open before.
+            moveTaskToBack(true);
         } catch (RuntimeException error) {
             bubbleStartRequested = false;
             bubbleStopRequested = false;
@@ -318,10 +489,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void stopBubble() {
-        shutdownAutomation();
-    }
-
     private void shutdownAutomation() {
         bubbleStartRequested = false;
         bubbleStopRequested = true;
@@ -330,8 +497,6 @@ public class MainActivity extends Activity {
         AssistantTranslateController.resetAll();
         AssistantTranslateAccessibilityService.stopConnectedWork();
         updateStatuses();
-        stopButton.postDelayed(this::updateStatuses, 500L);
-        stopButton.postDelayed(this::updateStatuses, 1500L);
     }
 
     private void openOverlaySettings() {
@@ -360,14 +525,35 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false);
         }
-        window.setStatusBarColor(BG);
-        window.setNavigationBarColor(BG);
+        window.setStatusBarColor(colorBg);
+        window.setNavigationBarColor(colorBg);
 
-        int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        }
+        // Dark icons on a light background, light icons in dark mode.
+        int flags = nightMode
+                ? 0
+                : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         window.getDecorView().setSystemUiVisibility(flags);
+    }
+
+    private void resolvePalette() {
+        int uiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        nightMode = uiMode == Configuration.UI_MODE_NIGHT_YES;
+        if (!nightMode) {
+            return;
+        }
+        colorBg = 0xFF0F1216;
+        colorSurface = 0xFF1A1E25;
+        colorChip = 0xFF272C35;
+        colorText = 0xFFF1F3F6;
+        colorMuted = 0xFF9AA3B2;
+        colorLine = 0xFF2A2F38;
+        colorAccent = 0xFF3F7FE8;
+        colorGoodBg = 0xFF16352A;
+        colorGoodText = 0xFF6FD6A2;
+        colorNeedBg = 0xFF3D2F10;
+        colorNeedText = 0xFFF1BE55;
+        colorOffBg = 0xFF272C35;
+        colorOffText = 0xFFAEB6C2;
     }
 
     private void applySystemBarInsets(View view) {
@@ -396,7 +582,7 @@ public class MainActivity extends Activity {
                 PermissionUtils.dp(this, 14),
                 PermissionUtils.dp(this, 6)
         );
-        panel.setBackground(rounded(SURFACE, 8));
+        panel.setBackground(rounded(colorSurface, 8));
         panel.setElevation(PermissionUtils.dp(this, 1));
         return panel;
     }
@@ -416,8 +602,8 @@ public class MainActivity extends Activity {
                 1f
         ));
 
-        labels.addView(text(title, 15, TEXT, true));
-        TextView detailView = text(detail, 12, MUTED, false);
+        labels.addView(text(title, 15, colorText, true));
+        TextView detailView = text(detail, 12, colorMuted, false);
         detailView.setPadding(0, PermissionUtils.dp(this, 2), 0, 0);
         labels.addView(detailView);
 
@@ -434,7 +620,7 @@ public class MainActivity extends Activity {
 
     private View separator() {
         View view = new View(this);
-        view.setBackgroundColor(LINE);
+        view.setBackgroundColor(colorLine);
         view.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 1
@@ -443,13 +629,13 @@ public class MainActivity extends Activity {
     }
 
     private TextView sectionLabel(String value) {
-        TextView label = text(value, 12, MUTED, true);
+        TextView label = text(value, 12, colorMuted, true);
         label.setPadding(0, 0, 0, PermissionUtils.dp(this, 8));
         return label;
     }
 
     private TextView statusPill() {
-        TextView view = text("", 12, GOOD_TEXT, true);
+        TextView view = text("", 12, colorGoodText, true);
         view.setGravity(Gravity.CENTER);
         view.setMinWidth(PermissionUtils.dp(this, 58));
         view.setPadding(
@@ -463,17 +649,17 @@ public class MainActivity extends Activity {
 
     private void setStatus(TextView view, String value, boolean active, boolean offState) {
         view.setText(value);
-        int bg = active ? GOOD_BG : (offState ? OFF_BG : NEED_BG);
-        int fg = active ? GOOD_TEXT : (offState ? OFF_TEXT : NEED_TEXT);
+        int bg = active ? colorGoodBg : (offState ? colorOffBg : colorNeedBg);
+        int fg = active ? colorGoodText : (offState ? colorOffText : colorNeedText);
         view.setTextColor(fg);
         view.setBackground(rounded(bg, 8));
     }
 
     private Button smallButton(String label, View.OnClickListener listener) {
         Button button = baseButton(label, listener);
-        button.setTextColor(TEXT);
+        button.setTextColor(colorText);
         button.setTextSize(13);
-        button.setBackground(rounded(0xFFF1F3F6, 8));
+        button.setBackground(rounded(colorChip, 8));
         return button;
     }
 
@@ -485,19 +671,23 @@ public class MainActivity extends Activity {
     }
 
     private void styleOptionButton(Button button, boolean selected) {
-        button.setTextColor(selected ? Color.WHITE : TEXT);
-        button.setBackground(rounded(selected ? BLUE : 0xFFF1F3F6, 8));
+        button.setTextColor(selected ? Color.WHITE : colorText);
+        button.setBackground(rounded(selected ? colorAccent : colorChip, 8));
         button.setElevation(selected ? PermissionUtils.dp(this, 1) : 0);
     }
 
     private Button mainButton(String label, boolean primary, View.OnClickListener listener) {
         Button button = baseButton(label, listener);
         button.setTextSize(15);
-        button.setTextColor(primary ? Color.WHITE : TEXT);
-        button.setBackground(rounded(primary ? BLUE : SURFACE, 8));
-        button.setElevation(primary ? PermissionUtils.dp(this, 2) : 0);
         button.setMinHeight(PermissionUtils.dp(this, 48));
+        styleMainButton(button, primary);
         return button;
+    }
+
+    private void styleMainButton(Button button, boolean primary) {
+        button.setTextColor(primary ? Color.WHITE : colorText);
+        button.setBackground(rounded(primary ? colorAccent : colorSurface, 8));
+        button.setElevation(primary ? PermissionUtils.dp(this, 2) : 0);
     }
 
     private Button baseButton(String label, View.OnClickListener listener) {
